@@ -20,12 +20,27 @@ wires the same compat layer for gfx900, the first card the setup actually compil
 
 ## Setup
 
-From a Strata source tree at commit `68d642db5` with this port applied:
+One command from a clone of this fork (Linux x86_64):
+
+    git clone https://github.com/tfagnart/strata-amd
+    cd strata-amd
+    ./install.sh
+
+`install.sh` runs setup with this port's flags (`STRATA_EXPERIMENTAL_GFX900=1`, `--backend hip`,
+the local engine build, `--no-start`) and the model family `qwen4-35b-a3b`, default pick
+`GSQ-RCO-IQ3_XXS` — the build tested end to end on a Vega 10, downloaded from Hugging Face
+(ISTA-DASLab's repo, ~15 GB). Then it puts a `strata` command in `~/.local/bin` — a wrapper for
+this checkout (the gate + the venv's python) — so `strata launch` opens the TUI. Every setup.sh
+argument passes through; `--model` overrides the default pick:
+
+    ./install.sh --model GSQ-RCO-IQ2_S                  # smaller build, for tight VRAM
+    ./install.sh --gguf-dir /path/to/model ...          # your own GGUF files
+
+The manual equivalent (what install.sh runs; works from any tree with this port applied, e.g. a
+`68d642db5` checkout with the patch):
 
     STRATA_EXPERIMENTAL_GFX900=1 ./setup.sh --yes --backend hip --build \
-      --family qwen4-35b-a3b --model GSQ-RCO-IQ3_XXS \
-      --gguf-dir /path/to/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS \
-      --context 8192 --vision no --no-start
+      --family qwen4-35b-a3b [--model ... --gguf-dir ...] --context 8192 --vision no --no-start
 
 What happens:
 
@@ -39,7 +54,13 @@ What happens:
 
 ## Launch
 
-    strata launch        # CLI and the Terminal TUI start the same installed engine
+After `./install.sh` (which put `strata` on PATH):
+
+    strata launch        # the TUI: guided setup, serve, monitor
+
+Without the wrapper (from the repo root):
+
+    STRATA_EXPERIMENTAL_GFX900=1 STRATA_PYTHON=terminal/.venv/bin/python terminal/bin/strata launch
 
 or the server directly:
 
