@@ -20,6 +20,13 @@ macro(strata_hip_gfx906_toolchain)
   set(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
   include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
   add_compile_definitions(STRATA_HIP_GFX906=1)
+  # the wave32 backend force-includes its shim into every HIP source (cuda_runtime.h -> hip/hip_runtime.h and the CUDA
+  # names); without it a header that uses __forceinline__/uint32_t before its own <cuda_runtime.h> fails to compile
+  file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat/cuda_runtime.h" _strata_hip_force)
+  add_compile_options("$<$<COMPILE_LANGUAGE:HIP>:-include>" "$<$<COMPILE_LANGUAGE:HIP>:${_strata_hip_force}>")
+  # the compiled architectures reach the runtime device check (src/core/device.cu), as in the wave32 backend
+  string(REPLACE ";" "," _strata_wave64_archs "${CMAKE_HIP_ARCHITECTURES}")
+  add_compile_definitions("STRATA_HIP_ARCHS=\"${_strata_wave64_archs}\"")
   message(STATUS "Strata: HIP (gfx906 compat) enabled, arch ${CMAKE_HIP_ARCHITECTURES}")
   set(_strata_gpu_runtime_target CUDA::cudart)
   set(_strata_gpu_blas_target CUDA::cublas)

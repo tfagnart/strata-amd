@@ -18,6 +18,12 @@
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
 
+// HIP's __noinline__ macro collides with libstdc++'s [[gnu::__noinline__]] attributes (notably <format>, which
+// <chrono> includes on newer GCC).  The wave32 shim does the same; Strata does not use the CUDA spelling.
+#ifdef __noinline__
+#undef __noinline__
+#endif
+
 #include <cstdint>
 #include <cstdlib>
 
@@ -75,6 +81,73 @@
 #define cudaDevAttrMaxSharedMemoryPerBlockOptin hipDeviceAttributeSharedMemPerBlockOptin
 #define cudaDevAttrMemoryClockRate hipDeviceAttributeMemoryClockRate
 #define cudaDevAttrGlobalMemoryBusWidth hipDeviceAttributeMemoryBusWidth
+#define cudaDevAttrIntegrated hipDeviceAttributeIntegrated
+#define cudaDevAttrMaxSharedMemoryPerBlock hipDeviceAttributeMaxSharedMemoryPerBlock
+#define cudaDevAttrMaxSharedMemoryPerMultiprocessor hipDeviceAttributeMaxSharedMemoryPerMultiprocessor
+#define cudaDevAttrReservedSharedMemoryPerBlock hipDeviceAttributeReservedSharedMemPerBlock
+#define cudaDevAttrL2CacheSize hipDeviceAttributeL2CacheSize
+#define cudaDevAttrKernelExecTimeout hipDeviceAttributeKernelExecTimeout
+#define cudaAccessPropertyNormal hipAccessPropertyNormal
+#define cudaAccessPropertyStreaming hipAccessPropertyStreaming
+#define cudaAccessPropertyPersisting hipAccessPropertyPersisting
+#define cudaKernelNodeAttrValue hipKernelNodeAttrValue
+#define cudaMallocManaged hipMallocManaged
+#define cudaProfilerStart hipProfilerStart
+#define cudaProfilerStop hipProfilerStop
+#define cudaDevP2PAttrNativeAtomicSupported hipDevP2PAttrNativeAtomicSupported
+#define cudaDeviceGetLimit hipDeviceGetLimit
+#define cudaDeviceGetP2PAttribute hipDeviceGetP2PAttribute
+#define cudaDeviceGetPCIBusId hipDeviceGetPCIBusId
+#define cudaDeviceSetLimit hipDeviceSetLimit
+#define cudaDriverEntryPointQueryResult hipDriverEntryPointQueryResult
+#define cudaDriverEntryPointSuccess hipDriverEntryPointSuccess
+#define cudaEnableDefault hipEnableDefault
+#define cudaErrorInvalidDevice hipErrorInvalidDevice
+#define cudaErrorInvalidValue hipErrorInvalidValue
+#define cudaErrorNotSupported hipErrorNotSupported
+#define cudaErrorUnknown hipErrorUnknown
+#define cudaFuncAttribute hipFuncAttribute
+#define cudaFuncAttributes hipFuncAttributes
+#define cudaFuncGetAttributes hipFuncGetAttributes
+#define cudaFuncSetAttribute hipFuncSetAttribute
+#define cudaGetDriverEntryPoint hipGetDriverEntryPoint
+#define cudaGetSymbolAddress hipGetSymbolAddress
+#define cudaGraphDependencyTypeDefault hipGraphDependencyTypeDefault
+#define cudaGraphDependencyTypeProgrammatic hipGraphDependencyTypeProgrammatic
+#define cudaGraphEdgeData hipGraphEdgeData
+#define cudaGraphExecUpdate hipGraphExecUpdate
+#define cudaGraphGetEdges hipGraphGetEdges
+#define cudaGraphInstantiate hipGraphInstantiate
+#define cudaGraphInstantiateFlagUseNodePriority hipGraphInstantiateFlagUseNodePriority
+#define cudaGraphKernelNodeGetAttribute hipGraphKernelNodeGetAttribute
+#define cudaGraphKernelNodeSetAttribute hipGraphKernelNodeSetAttribute
+#define cudaGraphNodeGetDependencies hipGraphNodeGetDependencies
+#define cudaKernelNodeAttributePriority hipKernelNodeAttributePriority
+#define cudaLaunchAttribute hipLaunchAttribute
+#define cudaLaunchAttributeClusterDimension hipLaunchAttributeClusterDimension
+#define cudaLaunchConfig_t hipLaunchConfig_t
+#define cudaLaunchKernelEx hipLaunchKernelEx
+#define cudaMemcpy2D hipMemcpy2D
+#define cudaMemcpyAttributes hipMemcpyAttributes
+#define cudaMemcpyBatchAsync hipMemcpyBatchAsync
+#define cudaMemcpyFlagPreferOverlapWithCompute hipMemcpyFlagPreferOverlapWithCompute
+#define cudaMemcpyHostToHost hipMemcpyHostToHost
+#define cudaMemcpySrcAccessOrderStream hipMemcpySrcAccessOrderStream
+#define cudaMemoryType hipMemoryType
+#define cudaMemoryTypeDevice hipMemoryTypeDevice
+#define cudaMemoryTypeHost hipMemoryTypeHost
+#define cudaMemoryTypeManaged hipMemoryTypeManaged
+#define cudaOccupancyMaxActiveBlocksPerMultiprocessor hipOccupancyMaxActiveBlocksPerMultiprocessor
+#define cudaOccupancyMaxActiveClusters hipOccupancyMaxActiveClusters
+#define cudaPointerGetAttributes hipPointerGetAttributes
+#define cudaStreamAttrValue hipStreamAttrValue
+#define cudaStreamAttributeAccessPolicyWindow hipStreamAttributeAccessPolicyWindow
+#define cudaStreamCaptureMode hipStreamCaptureMode
+#define cudaStreamDefault hipStreamDefault
+#define cudaStreamGetCaptureInfo hipStreamGetCaptureInfo
+#define cudaStreamGetCaptureInfo_v2 hipStreamGetCaptureInfo_v2
+#define cudaStreamLegacy hipStreamLegacy
+#define cudaStreamSetAttribute hipStreamSetAttribute
 
 // ---- runtime: functions ----------------------------------------------------------------------------------
 #define cudaGetErrorString hipGetErrorString
@@ -112,6 +185,7 @@ inline hipError_t strata_device_get_attribute(int* v, hipDeviceAttribute_t a, in
 #define cudaMemcpy2DAsync hipMemcpy2DAsync
 #define cudaMemset hipMemset
 #define cudaMemsetAsync hipMemsetAsync
+#define cudaMemset2DAsync hipMemset2DAsync
 // Mapped host memory is how the GPU and the CPU talk inside a running graph (the doorbells, the CPU experts'
 // results, the verify flags): a kernel spins on a word the CPU writes, and the CPU on a word the kernel writes.
 // On AMD that needs FINE-GRAINED (coherent) memory - coarse-grained host memory may sit in the GPU's L2 for the
@@ -238,7 +312,11 @@ static __device__ __forceinline__ int strata_dp4a(int a, int b, int c) {
 #else
     const int8_t* va = reinterpret_cast<const int8_t*>(&a);
     const int8_t* vb = reinterpret_cast<const int8_t*>(&b);
-    return c + va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2] + va[3] * vb[3];
+    // CUDA's dp4a wraps modulo 2^32, including when the signed accumulator overflows
+    unsigned int sum = static_cast<unsigned int>(c);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) sum += static_cast<unsigned int>(va[i] * vb[i]);
+    return __builtin_bit_cast(int, sum);
 #endif
 }
 static __device__ __forceinline__ unsigned int strata_dp4a(unsigned int a, unsigned int b, unsigned int c) {

@@ -4864,6 +4864,7 @@ ROCM_INDEXES = {"gfx1100": "https://rocm.nightlies.amd.com/v2/gfx110X-dgpu/",   
                 "gfx1030": "https://rocm.nightlies.amd.com/v2/gfx103X-all/",
                 "gfx1031": "https://rocm.nightlies.amd.com/v2/gfx103X-all/",
                 "gfx1032": "https://rocm.nightlies.amd.com/v2/gfx103X-all/",   # RX 6600 / 6650 XT (same RDNA2 family)
+                "gfx900": "https://rocm.nightlies.amd.com/v2/gfx900/",         # Vega 10: only with STRATA_EXPERIMENTAL_GFX900=1
                 "gfx1151": "https://rocm.nightlies.amd.com/v2/gfx1151/",       # Strix Halo (docs/STRIX_HALO.md)
                 "gfx1150": "https://rocm.nightlies.amd.com/v2/gfx1150/",       # Strix Point: only with STRATA_EXPERIMENTAL_GFX1150=1
                 "gfx1103": "https://rocm.nightlies.amd.com/v2/gfx110X-all/"}   # Radeon 780M: only with STRATA_EXPERIMENTAL_GFX1103=1
@@ -4873,7 +4874,8 @@ ROCM_INDEXES = {"gfx1100": "https://rocm.nightlies.amd.com/v2/gfx110X-dgpu/",   
 # the index no longer offers it, the newest one of the same 7.x line, else of the same major, with a warning (rocm_pick).
 # STRATA_ROCM_VERSION still forces one exact version (no lookup).
 ROCM_VERSION_DEFAULT = "7.10.0a20251120"                 # what Strata's HIP build was tested with (gfx120X, gfx110X)
-ROCM_FAMILY_PINS = {"gfx103X-all": "7.13.0a20260515",    # #1103: 7.13.0a20260515 runs; the 7.14 nightlies time out
+ROCM_FAMILY_PINS = {"gfx900": "7.14.0a20260612",         # the gfx900 packages' tested pin (experimental wave64 port)
+                    "gfx103X-all": "7.13.0a20260515",    # #1103: 7.13.0a20260515 runs; the 7.14 nightlies time out
                     "gfx110X-all": "7.10.0a20251121",    # the experimental gfx1103: this index has no ...20251120
                     "gfx1151": "7.14.0a20260608"}        # #1267: 7.14.0a20260529 to 20260608 run on kernel 7.2.8; the 7.10 wheel segfaults
 ROCM_VERSION_OVERRIDE = os.environ.get("STRATA_ROCM_VERSION") or None
@@ -4888,7 +4890,7 @@ GFX1150_OPT_IN = os.environ.get("STRATA_EXPERIMENTAL_GFX1150", "1") != "0"
 # The Instinct MI50 / MI60 / Radeon VII (gfx906) also runs, from a source build on a system ROCm 6.x (the last line
 # with gfx906 libraries; AMD's wheels hold 7.x families only): setup lists the card but does not drive that build
 # (docs/AMD_HIP.md, the gfx906 section).
-AMD_ARCHS = ("gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201", "gfx1030", "gfx1031", "gfx1032", "gfx1151", "gfx906") \
+AMD_ARCHS = ("gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201", "gfx1030", "gfx1031", "gfx1032", "gfx1151", "gfx906", "gfx900") \
             + (("gfx1103",) if GFX1103_OPT_IN else ()) + (("gfx1150",) if GFX1150_OPT_IN else ())
 # The exact (bit-identical) speed switches the engine turns on by default on gfx1151 (src/core/arch_defaults.cpp), less
 # STRATA_HCD_EXACT: that one copies the gfx1151 hipBLASLt table's solutions 1176 / 1177, and the gfx1103 table
@@ -4920,6 +4922,7 @@ AMD_NAMES = {"gfx1100": "AMD Radeon RX 7900 series (gfx1100)",   # when sysfs ha
              "gfx1031": "AMD Radeon RX 6700 XT series (gfx1031)",
              "gfx1032": "AMD Radeon RX 6600 / 6600 XT / 6650 XT (gfx1032)",
              "gfx1151": "AMD Radeon 8060S / 8050S / 8040S (Ryzen AI Max, Strix Halo, gfx1151)",
+             "gfx900": "AMD Vega 10 (gfx900, experimental)",
              # integrated Radeons of other Ryzen families: named so they are not taken for Strix Halo (not supported)
              "gfx1150": "AMD Radeon 890M / 880M (Ryzen AI 300, Strix Point, gfx1150)",
              "gfx1152": "AMD Radeon 860M / 840M (Ryzen AI 300, Krackan Point, gfx1152)",
@@ -5417,7 +5420,16 @@ def amd_gpus(sysfs="/sys"):
     return found
 
 
+def gfx900_opt_in():
+    """Linux-only experimental wave64 engine (Vega 10); never selected by an ordinary setup run."""
+    return not WIN and os.environ.get("STRATA_EXPERIMENTAL_GFX900") == "1"
+
+
 def amd_problem(g):
+    if g["arch"] == "gfx900":
+        if not gfx900_opt_in():
+            return "experimental gfx900 needs Linux and STRATA_EXPERIMENTAL_GFX900=1 (docs/AMD_GFX900.md)"
+        return g.get("cannot_run")
     if g["arch"] not in AMD_ARCHS:
         return (f"not supported - Strata's AMD backend runs on {AMD_CARDS} only, this is {g['arch']}"
                 + (" (an integrated Radeon, not Strix Halo)" if g["arch"] in ("gfx1150", "gfx1152", "gfx1103") else ""))
@@ -6123,6 +6135,10 @@ def build_engine_hip(gpu, llama, vision="none") -> Path:
     meta = json.loads(stamp.read_text(encoding="utf-8")) if stamp.exists() else {}
     src, vsrc = source_hash(ENGINE_SOURCES), source_hash(VISION_SOURCES)
     archs = sorted(set(gpu.get("archs") or [gpu["arch"]]))
+    wave64 = "gfx900" in archs
+    if wave64 and (not gfx900_opt_in() or archs != ["gfx900"]):
+        fail("the experimental gfx900 engine needs Linux, STRATA_EXPERIMENTAL_GFX900=1 and only gfx900 cards",
+             "use one Vega 10 card: --gpu N (docs/AMD_GFX900.md)")
     has_archs = set(archs) <= set(arch_names(meta.get("archs")))
     floor = cpu_floor(cpu_info()[1])                     # "" on an AVX2 CPU: the normal engine
     engine_ok = meta.get("backend") == "hip" and (eng / EXE).exists() and meta.get("src") == src and has_archs and \
@@ -6151,18 +6167,23 @@ def build_engine_hip(gpu, llama, vision="none") -> Path:
              "10-20 minutes, once) ...")
     # Ubuntu's libamdhip64-dev puts other HIP headers in /usr/include, which clang searches before the ones of a
     # --rocm-path: name the chosen root's include folder first, so the headers match the compiler that is used.
-    cmake_build(engine_src(), ROOT / "build-hip", "strata",
-                ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF", "-DSTRATA_BUILD_TESTS=OFF",
-                 "-DSTRATA_Q6K_EXPERTS=ON", "-DCMAKE_HIP_ARCHITECTURES=" + ";".join(archs),
+    # the gfx900 port reuses the wave64 compat layer of gfx906: same sources, its own build folder
+    bdir = ROOT / ("build-gfx900" if wave64 else "build-hip")
+    backend_defs = (["-DSTRATA_HIP_GFX900=ON", "-DSTRATA_ENABLE_HIP=OFF", "-DSTRATA_ENABLE_CUDA=OFF",
+                     "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_INKLING2=OFF"] if wave64 else
+                    ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF", "-DSTRATA_Q6K_EXPERTS=ON"])
+    cmake_build(engine_src(), bdir, "strata",
+                [*backend_defs, "-DSTRATA_BUILD_TESTS=OFF",
+                 "-DCMAKE_HIP_ARCHITECTURES=" + ";".join(archs),
                  f"-DCMAKE_HIP_COMPILER={rocm_clang(root)}", f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={root}",
                  "-DCMAKE_PREFIX_PATH=" + ";".join([str(root), *libs]),
                  f"-DCMAKE_HIP_FLAGS=-isystem {root}/include --rocm-path={root} --rocm-device-lib-path={bitcode}",
-                 *isa_floor_defs(floor, ROOT / "build-hip", meta)], None, "")
-    if stale_binary(ROOT / "build-hip" / EXE):            # #2054: no stamp for a binary of another version
+                 *isa_floor_defs(floor, bdir, meta)], None, "")
+    if stale_binary(bdir / EXE):                          # #2054: no stamp for a binary of another version
         fail(f"the engine build finished without a new engine ({EXE} is version "
-             f"{binary_engine_version(ROOT / 'build-hip' / EXE)}, this source is {source_version()}): "
-             "the installed engine is left as it was", "delete the folder build-hip and run this again")
-    shutil.copy2(ROOT / "build-hip" / EXE, eng / EXE)
+             f"{binary_engine_version(bdir / EXE)}, this source is {source_version()}): "
+             f"the installed engine is left as it was", f"delete the folder {bdir.name} and run this again")
+    shutil.copy2(bdir / EXE, eng / EXE)
     meta = {"source": "local-hip", "backend": "hip", "version": source_version(), "archs": archs, "vision": "none",
             "lib_dirs": dirs, "src": src, **({"isa_floor": floor} if floor else {})}
     if vision != "none":
@@ -10285,13 +10306,105 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     return out_dir
 
 
+def build_q4lite_engine(gpu, hip: bool) -> Path | None:
+    """`--build`: compile `strata` at the q4_lite geometry (Qwen4-35B-A3B) for this AMD card, in its own build folder so the
+    Flash-Next engine in engine/ is untouched.  Only the gfx900 port is wired here: every other card fetches the signed shape
+    engine, which is built for it.  Returns the folder holding `strata` and its BUILD.json, or None when this build cannot make it."""
+    archs = sorted(set(gpu.get("archs") or [gpu["arch"]]))
+    if not hip or archs != ["gfx900"] or not gfx900_opt_in():
+        return None
+    acquisition.require("an engine build")
+    out_dir = home() / "engine-q4_lite"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = out_dir / "BUILD.json"
+    meta = json.loads(stamp.read_text(encoding="utf-8")) if stamp.exists() else {}
+    src = source_hash(ENGINE_SOURCES)
+    if meta.get("src") == src and meta.get("geometry") == qwen4_family.SHAPE and (out_dir / EXE).exists() and not stale_binary(out_dir / EXE):
+        ok("engine q4_lite already built for this PC")
+        return out_dir
+    root, dirs = rocm_root(archs)
+    libs = [str(Path(d).parent) for d in dirs[1:]]
+    bitcode = next((p for p in (root / "lib" / "llvm" / "amdgcn" / "bitcode", root / "amdgcn" / "bitcode") if p.is_dir()),
+                   root / "amdgcn" / "bitcode")
+    os.environ.update({"HIP_PLATFORM": "amd", "HIP_COMPILER": "clang", "HIP_RUNTIME": "rocclr", "ROCM_PATH": str(root),
+                       "HIP_PATH": str(root)})
+    os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(dirs + [os.environ.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join([str(root / "bin"), str(rocm_clang(root).parent), os.environ.get("PATH", "")])
+    say(f"  Compiling the Qwen4 engine for your AMD GPU ({', '.join(archs)}; 10-20 minutes, once) ...")
+    bdir = ROOT / "build-gfx900-q4lite"
+    cmake_build(engine_src(), bdir, "strata",
+                ["-DSTRATA_HIP_GFX900=ON", "-DSTRATA_ENABLE_HIP=OFF", "-DSTRATA_ENABLE_CUDA=OFF",
+                 "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_INKLING2=OFF", "-DSTRATA_BUILD_TESTS=OFF",
+                 "-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_NATIVE_EXPERTS=ON",
+                 "-DCMAKE_HIP_ARCHITECTURES=" + ";".join(archs),
+                 f"-DCMAKE_HIP_COMPILER={rocm_clang(root)}", f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={root}",
+                 "-DCMAKE_PREFIX_PATH=" + ";".join([str(root), *libs]),
+                 f"-DCMAKE_HIP_FLAGS=-isystem {root}/include --rocm-path={root} --rocm-device-lib-path={bitcode}"], None, "")
+    if stale_binary(bdir / EXE):
+        fail(f"the Qwen4 engine build finished without a new engine ({EXE} is another version)",
+             f"delete the folder {bdir.name} and run this again")
+    shutil.copy2(bdir / EXE, out_dir / EXE)
+    meta = {"source": "local-hip", "backend": "hip", "version": source_version(), "archs": archs,
+            "geometry": qwen4_family.SHAPE, "lib_dirs": dirs, "src": src}
+    stamp.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    ok(f"engine q4_lite compiled: {out_dir / EXE}")
+    return out_dir
+
+
+def install_local_shape_engine(shape: str, eng: Path, meta: dict) -> Path:
+    """A locally compiled shape engine as an unsigned local package of that shape, chosen on this PC
+    (<components>/shapes/<shape>/engine/<version>-<platform>-<backend>/ plus the pin): the signed feed holds no gfx900 build, and
+    `strata launch` starts a model only when it finds the engine of its shape installed.  Returns the package folder."""
+    from strata_control import shape_engine, targets
+    version = str(meta.get("version") or source_version() or "0.0.0")
+    component_id = shape_engine.component_id(shape)
+    final = shape_engine.root(shape) / "engine" / f"{version}-{targets.host_platform()}-{meta.get('backend') or 'hip'}"
+    staging = final.with_name(final.name + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    entries = []
+    for src in (eng / EXE, eng / "BUILD.json"):
+        dst = staging / src.name
+        shutil.copy2(src, dst)
+        entries.append({"path": src.name, "sha256": engine_component._sha256(dst), "bytes": dst.stat().st_size})
+    manifest = {"schema_version": 2, "id": component_id, "name": component_id, "version": version,
+                "platform": targets.host_platform(), "shape": shape, "backend": meta.get("backend") or "hip",
+                "archs": list(meta.get("archs") or []), "min_driver": {}, "min_runtime": None,
+                "build_id": "local:" + str(meta.get("src") or "unknown"), "entrypoint": EXE, "files": entries,
+                "signature": None, "local": True,
+                "notes": "compiled on this computer (setup --build); not signed by Strata"}
+    (staging / engine_component.MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    engine_component.verify(engine_component.read_manifest(staging, component_id), full=True)
+    shutil.rmtree(final, ignore_errors=True)               # an older compile of the same version is replaced
+    final.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(staging, final)
+    state = shape_engine.root(shape) / engine_component.UPDATE_STATE      # a local package is only ever the chosen one (engine_component.resolve)
+    try:
+        data = json.loads(state.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        data = {}
+    data.setdefault("engine", {})["pinned"] = final.name
+    data.setdefault("schema_version", 1)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    ok(f"engine for Qwen4-35B-A3B: {version} in {final}")
+    return final
+
+
 def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     """Step 4 for a model that runs on the engine of its own shape (a Qwen4 model whose geometry is not Flash-Next's: strata_control/shape_engine.py). That engine is a
-    separate component next to the Strata engine (shape_engine_fetch); with `--build` outside CONTROL mode, compiles `strata-hy4` / `strata-inkling` locally (#6588)."""
+    separate component next to the Strata engine (shape_engine_fetch); with `--build` outside CONTROL mode, compiles `strata-hy4` / `strata-inkling` locally (#6588), and
+    `strata` at the q4_lite geometry for gfx900 (the feed has no build for that card)."""
     shape = SHAPE_ENGINE["shape"]
     llama = llama_cpp_if_here()
     if getattr(a, "build", False) and not CONTROL:
         from strata_control import shape_engine
+        if shape == qwen4_family.SHAPE:
+            built = build_q4lite_engine(gpu, hip)
+            if built is not None:
+                meta = json.loads((built / "BUILD.json").read_text(encoding="utf-8"))
+                pkg = install_local_shape_engine(shape, built, meta)
+                return llama, pkg, {"version": meta["version"], "backend": meta.get("backend") or "hip", "source": "local", "shape": shape}, meta.get("lib_dirs") or [], gpu, "none"
         if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE):
             eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False))
             if eng is not None:
