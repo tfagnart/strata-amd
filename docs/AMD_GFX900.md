@@ -62,6 +62,13 @@ Without the wrapper (from the repo root):
 
     STRATA_EXPERIMENTAL_GFX900=1 STRATA_PYTHON=terminal/.venv/bin/python terminal/bin/strata launch
 
+The engine links ROCm by name (no RPATH), and its libraries come from the venv's ROCm
+wheels, so the wrapper also puts them on `LD_LIBRARY_PATH` — without that, a launch from the
+TUI fails with `libhipblas.so.3: cannot open shared object file` (setup's own start sets them;
+`strata launch` does not). If you launch outside the wrapper, export them yourself:
+
+    export LD_LIBRARY_PATH="terminal/.venv/lib/python3.13/site-packages/_rocm_sdk_devel/lib:terminal/.venv/lib/python3.13/site-packages/_rocm_sdk_libraries_gfx900/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
 or the server directly:
 
     STRATA_EXPERIMENTAL_GFX900=1 .venv/bin/python serve/server.py \

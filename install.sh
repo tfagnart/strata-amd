@@ -27,9 +27,18 @@ cat > "$HOME/.local/bin/strata" <<EOF
 #!/bin/sh
 # Strata AMD port — this checkout: $here/terminal
 export STRATA_EXPERIMENTAL_GFX900=1
-py="$here/terminal/.venv/bin/python"
+here="$here/terminal"
+py="\$here/.venv/bin/python"
 [ -x "\$py" ] && export STRATA_PYTHON="\$py"
-exec "$here/terminal/bin/strata" "\$@"
+# The engine links ROCm by name (no RPATH): its libs live in the venv's wheels, and the
+# TUI's launch does not put them on the loader path. Do it here, for every child process.
+libs=""
+for d in "\$here"/.venv/lib/python3*/site-packages/_rocm_sdk_devel/lib \\
+         "\$here"/.venv/lib/python3*/site-packages/_rocm_sdk_libraries_gfx900/lib; do
+  [ -d "\$d" ] && libs="\$libs\${libs:+:}\$d"
+done
+[ -n "\$libs" ] && export LD_LIBRARY_PATH="\$libs\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+exec "\$here/bin/strata" "\$@"
 EOF
 chmod 755 "$HOME/.local/bin/strata"
 
