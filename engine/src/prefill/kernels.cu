@@ -535,6 +535,56 @@ __global__ void __launch_bounds__(256) gr_write_cvec_norm_rs_kernel(
         if (xn16_lo) xn16_lo[t * ldx + (int64_t) c * N + d] = bf_lo(y, h);
     }
 }
+__global__ void gr_inject_kernel(const uint16_t* __restrict__ x, int64_t ldx, const uint16_t* __restrict__ w,
+                                 float* __restrict__ y) {
+    const uint16_t* row = x + (int64_t) blockIdx.x * ldx;
+    float a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f;
+    for (int k = (int) threadIdx.x * 8; k < D; k += 256 * 8) {
+        const uint4 xv = *reinterpret_cast<const uint4*>(row + k);
+        const uint4 w0 = *reinterpret_cast<const uint4*>(w + k);
+        const uint4 w1 = *reinterpret_cast<const uint4*>(w + (int64_t) D + k);
+        const uint4 w2 = *reinterpret_cast<const uint4*>(w + (int64_t) 2 * D + k);
+        const uint4 w3 = *reinterpret_cast<const uint4*>(w + (int64_t) 3 * D + k);
+        const uint32_t xs[4] = {xv.x, xv.y, xv.z, xv.w};
+        const uint32_t ws[4][4] = {{w0.x, w0.y, w0.z, w0.w}, {w1.x, w1.y, w1.z, w1.w},
+                                   {w2.x, w2.y, w2.z, w2.w}, {w3.x, w3.y, w3.z, w3.w}};
+#pragma unroll
+        for (int u = 0; u < 4; ++u) {
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const uint32_t sh = 16 * h;
+                const float xf = __uint_as_float(((xs[u] >> sh) & 0xffffu) << 16);
+                a0 = fmaf(xf, __uint_as_float(((ws[0][u] >> sh) & 0xffffu) << 16), a0);
+                a1 = fmaf(xf, __uint_as_float(((ws[1][u] >> sh) & 0xffffu) << 16), a1);
+                a2 = fmaf(xf, __uint_as_float(((ws[2][u] >> sh) & 0xffffu) << 16), a2);
+                a3 = fmaf(xf, __uint_as_float(((ws[3][u] >> sh) & 0xffffu) << 16), a3);
+            }
+        }
+    }
+    // 32 lanes of a wave32 / each half of a wave64: a partial sum lands on lane 0 and, on wave64, lane 32, so the
+    // eight entries of `sh` are disjoint whatever the wave size.
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        a0 += __shfl_xor_sync(0xffffffffu, a0, o);
+        a1 += __shfl_xor_sync(0xffffffffu, a1, o);
+        a2 += __shfl_xor_sync(0xffffffffu, a2, o);
+        a3 += __shfl_xor_sync(0xffffffffu, a3, o);
+    }
+    __shared__ float sh[8][4];
+    if ((threadIdx.x & 31) == 0) {
+        sh[threadIdx.x >> 5][0] = a0;
+        sh[threadIdx.x >> 5][1] = a1;
+        sh[threadIdx.x >> 5][2] = a2;
+        sh[threadIdx.x >> 5][3] = a3;
+    }
+    __syncthreads();
+    if (threadIdx.x < 4) {
+        float s = 0.f;
+#pragma unroll
+        for (int q = 0; q < 8; ++q) s += sh[q][threadIdx.x];
+        y[(int64_t) blockIdx.x * HC + threadIdx.x] = s;
+    }
+}
 __global__ void gr_silu_kernel(const float* __restrict__ lo, uint16_t* __restrict__ lo16, uint16_t* __restrict__ lo16_lo,
                                int64_t n) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
@@ -3716,6 +3766,13 @@ void gr_write_cvec_norm_rs(float* R, const float* bo, const float* inj, int64_t 
     gr_write_cvec_norm_rs_kernel<<<(unsigned) (T * HC), 256, 0, (cudaStream_t) stream>>>(
         R, bo, inj, inj_ld, v_l, s_l, on, mode, w_norm_next, eps, rs, xn16, xn16_lo, ldx > 0 ? ldx : D, f16img ? 1 : 0);
     check("gr_write_cvec_norm_rs");
+}
+bool gr_inject_bf16(const uint16_t* x, int64_t ldx, const uint16_t* w, float* y, int64_t T, void* stream) {
+    if (T <= 0 || HC != 4 || (D & 7) != 0 || (ldx & 7) != 0) return false;
+    if ((((uintptr_t) x) & 15u) != 0 || ((((uintptr_t) w) | ((uintptr_t) y)) & 15u) != 0) return false;
+    gr_inject_kernel<<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(x, ldx, w, y);
+    check("gr_inject");
+    return true;
 }
 void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t* lo16_lo) {
     if (T <= 0) return;

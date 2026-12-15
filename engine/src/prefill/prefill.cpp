@@ -1072,6 +1072,12 @@ inline bool pf_hcdown() {
     static const bool v = [] { const char* e = std::getenv("STRATA_PF_HCDOWN"); return e && e[0] == '1'; }();
     return v;
 }
+// gfx900 (opt-in STRATA_HC_INJ=1): the inject projection as gr_inject_bf16, one pass over xn16, instead of the GEMM
+// on its 4 output columns.  Vega 10 runs that shape at 22 GB/s (0.33 ms of memory per call, 6.1 ms measured).
+inline bool hc_inj_kernel() {
+    static const bool v = [] { const char* e = std::getenv("STRATA_HC_INJ"); return e && e[0] == '1'; }();
+    return v;
+}
 constexpr int64_t XN_PAD = 64;
 // S (opt-in STRATA_HCD_EXACT=1, on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the HC down projection by a WMMA kernel with
 // hipBLASLt's own k order (bitwise: strata_pf_hcdown_exact_bf16), xn16 written with token stride 10240 + 64 (the inject
@@ -5672,7 +5678,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     }
                 }
 #endif
-                if (!hcd && !inj_ready && !bf16_proj(m.gemm, wi, m.xn16, inj_cur, T, si, err, 0, m.xn16_lo, ldx != D ? ldx : 0, m.cs, xf16)) return false;
+                bool inj_done = false;
+                if (!hcd && !inj_ready) {
+                    const bool gemv = hc_inj_kernel() && m.xn16_lo == nullptr && !xf16 && wi->q8_scale == nullptr &&
+                                      wi->kind == core::WeightKind::Bf16InF32 && wi->data && wi->ne0 == D && wi->ne1 == HC;
+                    inj_done = gemv && gr_inject_bf16(m.xn16, ldx, (const uint16_t*) wi->data, inj_cur, T, m.cs);
+                    if (!inj_done && !bf16_proj(m.gemm, wi, m.xn16, inj_cur, T, si, err, 0, m.xn16_lo, ldx != D ? ldx : 0, m.cs, xf16)) return false;
+                }
                 inj_ready = false;
                 pt.mark(kPfHcMix, cs);
                 if (upmixed) {

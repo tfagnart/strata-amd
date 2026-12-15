@@ -23,6 +23,10 @@ void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint1
 /// gr_mix with xn recomputed from R, rs and w_norm exactly as gr_norm computes it (the same bits).
 void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float* gated, float* mixed, uint16_t* mixed16,
               int64_t T, void* stream, uint16_t* mixed_h = nullptr, uint16_t* mixed16_lo = nullptr);
+/// The HC inject projection (xn16 [T, ldx] BF16 @ w_inject [D, HC] BF16 -> y [T, HC] FP32) in one pass over xn16,
+/// instead of the GEMM on that 4-column shape (Vega 10: 22 GB/s against a 410 GB/s roofline).  False, nothing
+/// launched, when HC is not 4 or the strides are not whole 8-value groups: the caller keeps the GEMM.
+bool gr_inject_bf16(const uint16_t* x, int64_t ldx, const uint16_t* w, float* y, int64_t T, void* stream);
 /// F-2: gr_write, then gr_norm_rs of the next half (its norm weights) over the rows just written - the same bits as
 /// the two calls, without reading R back.
 /// S23 (opt-in STRATA_HC_UPMIX=1): the up projection (lo16 x w_up^T, BF16, FP32 accumulate) with gr_mix_r as its
