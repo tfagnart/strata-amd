@@ -167,6 +167,53 @@ What cannot be used here, and why: `STRATA_PF_FUSED`, `STRATA_HIP_WMMA`, `STRATA
 `STRATA_HC_Q8` need matrix cores (gfx11/gfx12); `STRATA_DP4A` and the native int8 MMQ path need
 Vega 20's `V_DOT4` (gfx906) — Vega 10 has neither, so the prompt experts stay on dequant + BLAS.
 
+### DFlash2 on Vega 10
+
+The HIP 0.1.79 engine can run the RadixArk Qwen4-35B-A3B DFlash2 checkpoint
+with Q4_0 weights and a Q4_0 selector. This was tested with the
+GSQ-RCO-IQ3_XXS GGUF route. The Terminal's Qwen4 DFlash2 selection does not
+offer HIP. For a manual trial, prepare the pinned pack from the `terminal/`
+directory, passing the model data folder and the installed HIP engine path:
+
+```sh
+.venv/bin/python -B -c 'import sys; from strata_control.drafting_fetch import ensure_qwen4; print(ensure_qwen4(sys.argv[1], engine=sys.argv[2]))' \
+  "$model_data_dir" "$installed_engine"
+```
+
+In a copy of the model's run config, set `drafting` to `manual`, remove
+`qwen4_mtp`, and leave `qwen4_mtp_mode` at `auto`. Remove any inherited
+`--mtp` flags, replace the `--spec` value with `6`, and add:
+
+```text
+--draft dflash2 --draft-model <qwen4-35b-a3b-dflash2.q4_0-selq4.pack>
+--draft-tap block-input --draft-fallback none
+--mtp-draft-vocab <mtp-rt-blk40/draft_vocab.bin> --draft-conf 0.35
+```
+
+Check the engine log for `selector codebooks: Q4_0 rows` and
+`no MTP layer is loaded`. The engine reports up to eight verifier rows with
+prompt lookup enabled; the DFlash2 window is still capped by `--spec 6`.
+
+On the RX Vega 56 (8 GiB, 222 W cap) and Ryzen 5 5600X above, two
+65k-token English runs per drafter used the same installed binary, the
+same 8,192-token prefill chunk, and 256 greedy output tokens per run.
+The HTTP timings include tokenization and streaming overhead:
+
+| Median | MTP, spec 3 | DFlash2, spec 6 / conf 0.35 |
+|---|---:|---:|
+| Prefill (tok/s) | 543.34 | 543.05 |
+| Decode (tok/s) | 42.80 | 37.69 |
+| Peak VRAM (GiB) | 7.45 | 7.31 |
+| Peak engine RSS (GiB) | 16.43 | 16.39 |
+| Engine CPU cores, prefill / decode | 1.99 / 7.01 | 1.99 / 7.01 |
+| Expert cache slots | 3,298 | 3,411 |
+
+DFlash2 used about 148 MiB less VRAM, but decoded **11.9% slower**.
+It committed 2.00 tokens per verify window against MTP's 1.88, while a
+window took 53.16 ms against 43.91 ms. Both verification and drafting
+cost more per window. Keep MTP for this profile. These runs do not
+establish output identity or performance on code prompts.
+
 ## Known limits
 
 - wave64 only, and the batched kernels above are off: throughput stays below the wave32 cards.
