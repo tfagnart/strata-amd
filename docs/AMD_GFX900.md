@@ -79,6 +79,11 @@ other, so the Tuning and launch steps need no gfx900-specific code. Tested end t
 Vega 10 (Debian, kernel amdgpu) with Qwen4-35B-A3B GSQ-RCO-IQ3_XXS: engine 0.1.79, int8 KV,
 context raised from 8192 to 131072 after the first launch.
 
+One profile change is worth making by hand: raise the prompt chunk from `--prefill 4096` to
+`--prefill 8192` in the model's launch profile (`~/.local/state/strata/launch/*.json`, the args
+list). On Vega 10 that is +18 % prompt speed at 65k tokens (446 → 529 tok/s); 16384 adds nothing
+and eats the last of the VRAM. The engine reads it at start, so a restart is enough.
+
 ## What the port changes
 
 Engine (compiled as HIP through the CUDA spelling):
@@ -103,6 +108,64 @@ Setup (`terminal/setup.py`):
 - `build_engine_hip()` uses its own build folder and flags for the wave64 port.
 - `build_q4lite_engine()` compiles the q4_lite geometry; `install_local_shape_engine()`
   installs and pins it; `shape_engine_step()` wires both for gfx900.
+
+## Measured switches (Vega 10)
+
+The engine carries no `arch_default_env` table for gfx900, and this build's
+`apply_arch_defaults()` is called by the tests only, so switches can only be set from the
+environment. The wrapper (`install.sh`) sets the one block that won, behind
+`STRATA_GFX900_TUNING=1`, and a value you export yourself always wins.
+
+**Why opt-in.** This engine is not run-to-run deterministic on Vega 10: the same prompt, greedy,
+twice, with the same switches, already gives two different answers (`… a clear,` / `… a clean,`)
+— the adaptive expert tier computes the same expert on the CPU in one run and on the GPU in the
+next, which rounds differently. A bitwise A/B of a switch is therefore not possible here, and a
++3.7 % prompt gain is not worth shipping on by default without one.
+
+Measurements: Ryzen 5 5600X, 31 GB RAM, RX Vega 56 (gfx900, 8 GB, 222 W cap), engine
+`0.1.79-linux-x86_64-hip`, pack `gsq-rco-iq3_xxs`, the Citron protocol (frozen 65,024-token
+prompts, greedy, thinking off, 256 tokens, unique nonce per run so the prefix cache cannot help).
+Prompt speed is the engine's own count (`strata serve: prompt N tokens = ... read in`), 2 runs per
+config, one variable at a time, median:
+
+| change | prompt tok/s | vs default |
+|---|---:|---:|
+| default profile (`--prefill 4096`) | 446 | — |
+| `--prefill 8192` | 529 | **+18.4 %** |
+| `--prefill 16384` | 533 | +0.8 % over 8192 (plateau) |
+| `--prefill 8192` + GDN block below | 548 | **+3.7 %** over 8192 (opt-in) |
+| + `STRATA_QSA_PA_V3=1` | 550 | +0.3 % (neutral) |
+| + `STRATA_HC_PERSIST=1` | 550 | +0.3 % (neutral) |
+| + `STRATA_GDN_CHUNKED=1` | 545 | −0.7 % |
+| + `STRATA_QSA_ATTN_BATCH64=1` | 543 | −1.0 % |
+| + `STRATA_SCORES_THREAD=1` | 542 | −1.1 % |
+| + `STRATA_QSA_LSA_SCAN=1` | 542 | −1.1 % |
+| + `STRATA_HIP_PROMPT_F16=1` | 479 | **−12 %** (two runs, 482 / 477) |
+
+The GDN block (each switch is exact in upstream's gfx1151 table; `STRATA_GFX900_TUNING=1`):
+
+```sh
+STRATA_GDN_HEAD=1 STRATA_GDN_PP=2 STRATA_GDN_CONVL2=1 STRATA_GDN_NOY=1
+```
+
+Decode (4k prompt, 4 runs of 256 greedy tokens, median): 53.0 tok/s with the profile as shipped;
+`--spec 3` 53.8, `--spec 4` 51.2, `STRATA_SH_STREAM=1` 52.4, `STRATA_ADAPT_FETCH=1` 53.1 — every
+decode switch tried is inside the ±3 % run-to-run spread, so none is set.
+
+Where a 65,040-token prompt's 123 s of GPU time goes (`STRATA_PREFILL_TIMING=1`): MoE GEMMs
+(gate/up + down + dequant) 29.8 %, QSA attention + select 23.0 %, GDN 20.9 %, hyper-connections
+16.1 %, QSA projections 4.0 %. Copies of experts over PCIe cost 0.2 % and the host's grouping
+0.1 %: the prompt path is compute-bound, which is why the chunk width and the GDN kernels are the
+two levers that worked.
+
+Outside the engine, sampled every 250 ms during the same request: the GPU sits at 99 % busy,
+225 W (the card's 222 W cap) and 99 °C junction during the prompt, 123 W during decode; the CPU
+(12 threads) at 17.6 % during the prompt and 58.4 % during decode; 0 bytes read from disk and
+0.02 GiB of GTT (the model stays in page cache); VRAM 7.6 of 8.0 GiB.
+
+What cannot be used here, and why: `STRATA_PF_FUSED`, `STRATA_HIP_WMMA`, `STRATA_SELECT_WMMA`,
+`STRATA_HC_Q8` need matrix cores (gfx11/gfx12); `STRATA_DP4A` and the native int8 MMQ path need
+Vega 20's `V_DOT4` (gfx906) — Vega 10 has neither, so the prompt experts stay on dequant + BLAS.
 
 ## Known limits
 

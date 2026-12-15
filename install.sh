@@ -38,6 +38,16 @@ for d in "\$here"/.venv/lib/python3*/site-packages/_rocm_sdk_devel/lib \\
   [ -d "\$d" ] && libs="\$libs\${libs:+:}\$d"
 done
 [ -n "\$libs" ] && export LD_LIBRARY_PATH="\$libs\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+# Engine switches measured on this card (65k-token prompt, docs/AMD_GFX900.md): the four GDN kernel
+# switches are +3.7% prompt.  They are opt-in because this engine is not run-to-run deterministic on
+# Vega 10 (two identical runs already differ), so their effect on the output cannot be pinned here.
+# STRATA_GFX900_TUNING=1 turns the block on; a value you set yourself always wins.
+if [ "\${STRATA_GFX900_TUNING:-0}" = 1 ]; then
+  export STRATA_GDN_HEAD="\${STRATA_GDN_HEAD:-1}"
+  export STRATA_GDN_PP="\${STRATA_GDN_PP:-2}"
+  export STRATA_GDN_CONVL2="\${STRATA_GDN_CONVL2:-1}"
+  export STRATA_GDN_NOY="\${STRATA_GDN_NOY:-1}"
+fi
 exec "\$here/bin/strata" "\$@"
 EOF
 chmod 755 "$HOME/.local/bin/strata"
